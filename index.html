@@ -21,7 +21,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/fireba
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
          setPersistence, browserLocalPersistence }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getDatabase, ref, onValue, set, update, remove, get }
+import { getDatabase, ref, onValue, set, update, remove, get, query, orderByKey, startAt, endAt }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js';
 
 /* ══ Firebase 설정 ══
@@ -50,6 +50,10 @@ window._fbSet        = set;
 window._fbUpdate     = update;
 window._fbRemove     = remove;
 window._fbGet        = get;
+window._fbQuery      = query;
+window._fbOrderByKey = orderByKey;
+window._fbStartAt    = startAt;
+window._fbEndAt      = endAt;
 window._fbSignIn     = (email, pw) => signInWithEmailAndPassword(auth, email, pw);
 window._fbPersist    = () => setPersistence(auth, browserLocalPersistence);
 window._fbSignOut    = () => signOut(auth);
@@ -148,6 +152,11 @@ label.field b{display:block;margin-bottom:4px;color:var(--text);font-weight:600;
 .icon-btn{background:none;border:none;cursor:pointer;color:var(--text2);font-size:14px;padding:2px 5px}
 .icon-btn:hover{color:var(--primary)}
 .top-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal-head{font-size:11px;color:var(--text2);text-align:center;margin-bottom:6px}
+.cal-cell{border:1px solid var(--border);border-radius:6px;padding:6px 4px;min-height:56px;font-size:11px}
+.cal-cell.off{background:var(--bg2);color:var(--text3)}
+.cal-daynum{font-weight:600;margin-bottom:4px}
 @media (max-width:640px){ .row2{grid-template-columns:1fr} .main{padding:14px} }
 </style>
 </head>
@@ -185,6 +194,17 @@ const S = {
   genEstimateCount: 0,
   uploadBusy: false,
   uploadLog: [],
+  clientFilterMissingCoords: false,
+  selectedClientIds: null,
+  monthlyMonth: null,
+  monthlyLoadedFor: null,
+  monthlyLoading: false,
+  monthlyHolidays: [],
+  monthlyLeave: {},
+  monthlyResultCounts: null,
+  monthlyRunning: false,
+  monthlyProgress: null,
+  scheduleLoadingSaved: false,
 };
 
 /* ══════════════════════════════════════════════════════
@@ -250,12 +270,16 @@ function buildApp(){
       ${tabBtn('clients','업체 관리')}
       ${tabBtn('rules','평수 구간표')}
       ${tabBtn('schedule','스케줄 생성')}
+      ${tabBtn('monthly','월간 스케줄')}
     </div>
     <div class="main">
-      ${S.tab==='tech' ? buildTechTab() : ''}
-      ${S.tab==='clients' ? buildClientsTab() : ''}
-      ${S.tab==='rules' ? buildRulesTab() : ''}
-      ${S.tab==='schedule' ? buildScheduleTab() : ''}
+      ${S.scheduleLoadingSaved ? '<div class="card muted">선택한 날짜의 저장된 일정을 불러오는 중입니다...</div>' : `
+        ${S.tab==='tech' ? buildTechTab() : ''}
+        ${S.tab==='clients' ? buildClientsTab() : ''}
+        ${S.tab==='rules' ? buildRulesTab() : ''}
+        ${S.tab==='schedule' ? buildScheduleTab() : ''}
+        ${S.tab==='monthly' ? buildMonthlyTab() : ''}
+      `}
     </div>
   </div>`;
 }
@@ -340,13 +364,15 @@ function deleteTech(id){
    업체 관리
    ══════════════════════════════════════════════════════ */
 function buildClientsTab(){
-  const list = Object.values(S.clients).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  const all = Object.values(S.clients);
+  const missingCount = all.filter(c=>c.lat==null).length;
+  const list = (S.clientFilterMissingCoords ? all.filter(c=>c.lat==null) : all).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
   if (!S.selectedClientIds) S.selectedClientIds = new Set();
   const selCount = S.selectedClientIds.size;
   const allChecked = list.length>0 && list.every(c=>S.selectedClientIds.has(c.id));
   return `
   <div class="card">
-    <h2>업체 목록 (${list.length}곳)</h2>
+    <h2>업체 목록 (${list.length}곳${S.clientFilterMissingCoords?' / 전체 '+all.length+'곳 중 좌표없음만 표시':''})</h2>
     <div class="top-actions" style="margin-bottom:12px">
       <button class="btn primary" onclick="openClientModal()">+ 업체 추가</button>
       <label class="btn" style="cursor:pointer">
@@ -357,12 +383,13 @@ function buildClientsTab(){
       ${S.uploadBusy ? `<span class="muted">업로드 중... ${S.uploadLog.length}건 처리됨</span>` : ''}
     </div>
     <div class="top-actions" style="margin-bottom:8px">
+      <button class="btn ${S.clientFilterMissingCoords?'primary':''} sm" onclick="toggleMissingCoordsFilter()">${S.clientFilterMissingCoords?'✓ ':''}좌표없음만 보기 (${missingCount}곳)</button>
       <button class="btn sm" onclick="selectAllClientsInList(true)">전체선택</button>
       <button class="btn sm" onclick="selectAllClientsInList(false)">전체해제</button>
       <button class="btn danger sm" onclick="bulkDeleteClients()" ${selCount===0?'disabled':''}>선택 삭제 (${selCount}건)</button>
     </div>
     <table>
-      <thead><tr><th style="width:34px"><input type="checkbox" ${allChecked?'checked':''} onchange="selectAllClientsInList(this.checked)"></th><th>상호명</th><th>주소</th><th>영업시간</th><th>소독가능시간</th><th>평수</th><th>사용</th><th style="width:80px"></th></tr></thead>
+      <thead><tr><th style="width:34px"><input type="checkbox" ${allChecked?'checked':''} onchange="selectAllClientsInList(this.checked)"></th><th>상호명</th><th>주소</th><th>영업시간</th><th>소독가능시간</th><th>방문주기</th><th>평수</th><th>사용</th><th style="width:80px"></th></tr></thead>
       <tbody>
         ${list.length ? list.map(c=>`
           <tr>
@@ -371,19 +398,25 @@ function buildClientsTab(){
             <td>${escapeHtml(c.address||'')} ${c.lat!=null? '<span class="badge ok">좌표OK</span>':'<span class="badge warn">좌표없음</span>'}</td>
             <td>${escapeHtml(c.bizStart||'-')}~${escapeHtml(c.bizEnd||'-')}</td>
             <td>${escapeHtml(c.availStart||'-')}~${escapeHtml(c.availEnd||'-')}${c.availStart2?' , '+escapeHtml(c.availStart2)+'~'+escapeHtml(c.availEnd2):''}</td>
+            <td>${describeVisitPattern(c)}</td>
             <td>${c.pyeong ?? '-'}</td>
             <td>${c.active===false ? '<span class="badge off">중지</span>' : '<span class="badge ok">사용</span>'}</td>
             <td>
               <button class="icon-btn" onclick="openClientModal('${c.id}')" title="수정">✏️</button>
               <button class="icon-btn" onclick="deleteClient('${c.id}')" title="삭제">🗑️</button>
             </td>
-          </tr>`).join('') : `<tr><td colspan="8" class="muted">등록된 업체가 없습니다.</td></tr>`}
+          </tr>`).join('') : `<tr><td colspan="9" class="muted">등록된 업체가 없습니다.</td></tr>`}
       </tbody>
     </table>
   </div>`;
 }
+function toggleMissingCoordsFilter(){
+  S.clientFilterMissingCoords = !S.clientFilterMissingCoords;
+  render();
+}
 function selectAllClientsInList(v){
-  const list = Object.values(S.clients);
+  const all = Object.values(S.clients);
+  const list = S.clientFilterMissingCoords ? all.filter(c=>c.lat==null) : all;
   S.selectedClientIds = new Set(v ? list.map(c=>c.id) : []);
   render();
 }
@@ -399,8 +432,11 @@ async function bulkDeleteClients(){
   render();
 }
 
+const MONTH_NAMES = ['1월','2월','3월','4월','5월','6월','7월','8월','9월','10월','11월','12월'];
 function openClientModal(id){
-  const c = id ? S.clients[id] : { name:'', address:'', bizStart:'09:00', bizEnd:'18:00', availStart:'09:00', availEnd:'18:00', availStart2:'', availEnd2:'', pyeong:0, memo:'', active:true };
+  const c = id ? S.clients[id] : { name:'', address:'', bizStart:'09:00', bizEnd:'18:00', availStart:'09:00', availEnd:'18:00', availStart2:'', availEnd2:'', pyeong:0, memo:'', active:true, visitPattern:'monthly', visitMonths:[] };
+  const pattern = c.visitPattern || 'monthly';
+  const visitMonths = c.visitMonths || [];
   showModal(`
   <div class="modal-backdrop" onclick="if(event.target===this) closeModal()">
     <div class="modal-box">
@@ -421,6 +457,17 @@ function openClientModal(id){
       <div class="row2">
         <label class="field"><b>시작</b><input type="time" id="mCAvailStart2" value="${c.availStart2||''}"></label>
         <label class="field"><b>종료</b><input type="time" id="mCAvailEnd2" value="${c.availEnd2||''}"></label>
+      </div>
+      <label class="field"><b>방문주기</b>
+        <select id="mCPattern" onchange="document.getElementById('mCMonthsRow').style.display=this.value==='customMonths'?'flex':'none'">
+          <option value="monthly" ${pattern==='monthly'?'selected':''}>매월 (월 1회)</option>
+          <option value="oddMonths" ${pattern==='oddMonths'?'selected':''}>홀수달만 (격월, 1·3·5·7·9·11월)</option>
+          <option value="evenMonths" ${pattern==='evenMonths'?'selected':''}>짝수달만 (격월, 2·4·6·8·10·12월)</option>
+          <option value="customMonths" ${pattern==='customMonths'?'selected':''}>지정월만 (직접 선택)</option>
+        </select>
+      </label>
+      <div id="mCMonthsRow" class="checklist" style="display:${pattern==='customMonths'?'flex':'none'};flex-wrap:wrap;gap:2px 10px;max-height:none">
+        ${MONTH_NAMES.map((mn,i)=>`<label style="width:30%"><input type="checkbox" class="mCMonth" value="${i+1}" ${visitMonths.includes(i+1)?'checked':''}> ${mn}</label>`).join('')}
       </div>
       <label class="field"><b>평수</b><input type="number" min="0" id="mCPyeong" value="${c.pyeong ?? 0}"></label>
       <label class="field"><b>메모</b><textarea id="mCMemo">${escapeHtml(c.memo||'')}</textarea></label>
@@ -445,6 +492,8 @@ async function saveClient(id){
   const pyeong = Number(document.getElementById('mCPyeong').value)||0;
   const memo = document.getElementById('mCMemo').value.trim();
   const active = document.getElementById('mCActive').checked;
+  const visitPattern = document.getElementById('mCPattern').value;
+  const visitMonths = Array.from(document.querySelectorAll('.mCMonth:checked')).map(el=>Number(el.value));
   if (!name){ alert('상호명을 입력해주세요.'); return; }
   if (!address){ alert('주소를 입력해주세요.'); return; }
   const msgEl = document.getElementById('mCGeoMsg');
@@ -455,8 +504,9 @@ async function saveClient(id){
     return;
   }
   const cid = id || uid();
-  const data = { id:cid, name, address, lat:geo.lat, lng:geo.lng, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active };
+  const data = { id:cid, name, address, lat:geo.lat, lng:geo.lng, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active, visitPattern };
   if (availStart2 && availEnd2){ data.availStart2 = availStart2; data.availEnd2 = availEnd2; }
+  if (visitPattern==='customMonths' && visitMonths.length){ data.visitMonths = visitMonths; }
   await window._fbSet(window._fbRef(window._fbDb, 'clients/'+cid), data);
   closeModal();
 }
@@ -467,13 +517,22 @@ function deleteClient(id){
 
 function downloadTemplate(){
   const ws = XLSX.utils.json_to_sheet([
-    {상호명:'예시식당', 주소:'서울시 강남구 테헤란로 1', 영업시작:'09:00', 영업종료:'22:00', 소독가능시작:'14:00', 소독가능종료:'17:00', 소독가능시작2:'', 소독가능종료2:'', 평수:30, 메모:''}
+    {상호명:'예시식당', 주소:'서울시 강남구 테헤란로 1', 영업시작:'09:00', 영업종료:'22:00', 소독가능시작:'14:00', 소독가능종료:'17:00', 소독가능시작2:'', 소독가능종료2:'', 방문주기:'매월', 평수:30, 메모:''}
   ]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '업체목록');
   XLSX.writeFile(wb, '업체_업로드_양식.xlsx');
 }
 
+function parseVisitPatternText(v){
+  const s = String(v||'').trim();
+  if (s==='' || s==='매월' || s==='매달') return { visitPattern:'monthly' };
+  if (s==='홀수달' || s==='홀수') return { visitPattern:'oddMonths' };
+  if (s==='짝수달' || s==='짝수') return { visitPattern:'evenMonths' };
+  const nums = s.split(/[,\/\s]+/).map(x=>Number(x.replace(/[^0-9]/g,''))).filter(n=>n>=1 && n<=12);
+  if (nums.length) return { visitPattern:'customMonths', visitMonths: nums };
+  return { visitPattern:'monthly' };
+}
 function normExcelTime(v){
   if (v===''||v==null) return '';
   if (typeof v === 'number'){
@@ -508,6 +567,7 @@ async function handleClientExcel(evt){
       const availEnd2 = normExcelTime(row['소독가능종료2']);
       const pyeong = Number(String(row['평수']||'0').replace(/[^0-9.]/g,'')) || 0;
       const memo = String(row['메모']||'').trim();
+      const visit = parseVisitPatternText(row['방문주기']);
 
       // 같은 상호명+주소가 이미 있으면 새로 만들지 않고 기존 업체 정보를 갱신한다 (재업로드 시 중복 생성 방지)
       const existing = Object.values(S.clients).find(c=>c.name===name && c.address===address);
@@ -517,10 +577,11 @@ async function handleClientExcel(evt){
         if (geo){ lat=geo.lat; lng=geo.lng; }
       }
       const cid = existing ? existing.id : uid();
-      const data = { id:cid, name, address, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active:true };
+      const data = { id:cid, name, address, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active:true, visitPattern: visit.visitPattern };
       if (lat!=null) data.lat = lat;
       if (lng!=null) data.lng = lng;
       if (availStart2 && availEnd2){ data.availStart2 = availStart2; data.availEnd2 = availEnd2; }
+      if (visit.visitMonths) data.visitMonths = visit.visitMonths;
       await window._fbSet(window._fbRef(window._fbDb, 'clients/'+cid), data);
       S.uploadLog.push(name);
       render();
@@ -580,6 +641,17 @@ function getDurationForPyeong(pyeong){
   if (!rules.length) return 30;
   for (const r of rules){ if (pyeong <= r.maxPyeong) return r.minutes; }
   return rules[rules.length-1].minutes;
+}
+// 하루 배정(runAutoAssign)과 월간 배정(runMonthlyAutoAssign)이 공통으로 쓰는 입력 변환
+function buildClientInput(c){
+  const windows = buildClientWindows(c);
+  return { id:c.id, key:'C_'+c.id, name:c.name, lat:c.lat, lng:c.lng,
+    windows, availStartMin: windows[0].start, availEndMin: windows[0].end,
+    duration: getDurationForPyeong(c.pyeong||0) };
+}
+function buildTechInput(t){
+  return { id:t.id, key:'T_'+t.id, name:t.name, lat:t.lat, lng:t.lng,
+    workStartMin: timeToMin(t.workStart), workEndMin: timeToMin(t.workEnd) };
 }
 
 /* ══════════════════════════════════════════════════════
@@ -780,6 +852,72 @@ function generateSchedule({ technicians, clients, matrix }){
 }
 
 /* ══════════════════════════════════════════════════════
+   월간 스케줄 — 날짜/근무일 유틸 + 방문주기 판정 + 부하분산
+   ══════════════════════════════════════════════════════ */
+function describeVisitPattern(c){
+  const p = c.visitPattern || 'monthly';
+  if (p==='monthly') return '매월';
+  if (p==='oddMonths') return '홀수달';
+  if (p==='evenMonths') return '짝수달';
+  if (p==='customMonths') return (c.visitMonths&&c.visitMonths.length) ? c.visitMonths.map(m=>m+'월').join(',') : '지정월(미설정)';
+  return '매월';
+}
+function clientDueInMonth(client, monthNum){
+  const p = client.visitPattern || 'monthly';
+  if (p==='monthly') return true;
+  if (p==='oddMonths') return monthNum % 2 === 1;
+  if (p==='evenMonths') return monthNum % 2 === 0;
+  if (p==='customMonths') return (client.visitMonths||[]).includes(monthNum);
+  return true;
+}
+// yyyyMm: "2026-08" 형식. 반환: [{date:'2026-08-01', dayNum:1, dow:6}, ...] dow는 0=일 ~ 6=토
+function getMonthDates(yyyyMm){
+  const [y,m] = yyyyMm.split('-').map(Number);
+  const days = new Date(y, m, 0).getDate();
+  const out = [];
+  for (let d=1; d<=days; d++){
+    const dt = new Date(y, m-1, d);
+    out.push({ date: yyyyMm+'-'+String(d).padStart(2,'0'), dayNum:d, dow: dt.getDay() });
+  }
+  return out;
+}
+function isWorkingDay(dayInfo, monthHolidays){
+  if (dayInfo.dow===0 || dayInfo.dow===6) return false; // 토, 일 휴무
+  if ((monthHolidays||[]).includes(dayInfo.dayNum)) return false; // 공휴일 등 공통 휴무
+  return true;
+}
+// 그 달에 방문해야 할 업체들을 근무일들에 부하(소요시간 합)가 고르게 나뉘도록 그리디하게 배정한다.
+// techsAvailByDate: {date: [techId, ...]} — 그날 연차가 아닌 기사 목록
+function distributeClientsAcrossWorkingDays(dueClients, workingDays, techsAvailByDate){
+  const load = {}; // date -> 누적 소요시간(분)
+  const dayList = workingDays.map(d=>d.date);
+  dayList.forEach(d=>load[d]=0);
+  const assignment = {}; // date -> [client]
+  dayList.forEach(d=>assignment[d]=[]);
+
+  const sorted = dueClients.slice().sort((a,b)=> (b.duration||30) - (a.duration||30));
+  for (const client of sorted){
+    let bestDate = null, bestRatio = Infinity;
+    for (const date of dayList){
+      const techCount = (techsAvailByDate[date]||[]).length;
+      if (techCount===0) continue; // 그날 근무 가능한 기사가 없으면 배정 불가
+      const capacity = techCount * 9 * 60; // 기사 1인당 하루 9시간(540분) 가정 용량
+      const ratio = (load[date] + (client.duration||30)) / capacity;
+      if (ratio < bestRatio){ bestRatio = ratio; bestDate = date; }
+    }
+    if (!bestDate){
+      // 근무 가능한 기사가 있는 날이 하나도 없으면(모두 연차 등) 그냥 부하가 가장 적은 날에 넣어 미배정으로 표시되게 한다
+      bestDate = dayList.reduce((min,d)=> load[d]<load[min]?d:min, dayList[0]);
+    }
+    if (bestDate){
+      assignment[bestDate].push(client);
+      load[bestDate] += (client.duration||30);
+    }
+  }
+  return assignment;
+}
+
+/* ══════════════════════════════════════════════════════
    스케줄 생성 화면
    ══════════════════════════════════════════════════════ */
 function buildScheduleTab(){
@@ -852,13 +990,8 @@ async function runAutoAssign(){
     const clientPoints = clients.map(c=>({ key:'C_'+c.id, lat:c.lat, lng:c.lng }));
     const matrix = await buildMatrix(techPoints, clientPoints);
 
-    const techInput = techs.map(t=>({ id:t.id, key:'T_'+t.id, name:t.name, lat:t.lat, lng:t.lng, workStartMin:timeToMin(t.workStart), workEndMin:timeToMin(t.workEnd) }));
-    const clientInput = clients.map(c=>{
-      const windows = buildClientWindows(c);
-      return { id:c.id, key:'C_'+c.id, name:c.name, lat:c.lat, lng:c.lng,
-        windows, availStartMin: windows[0].start, availEndMin: windows[0].end,
-        duration: getDurationForPyeong(c.pyeong||0) };
-    });
+    const techInput = techs.map(buildTechInput);
+    const clientInput = clients.map(buildClientInput);
 
     const result = generateSchedule({ technicians:techInput, clients:clientInput, matrix });
 
@@ -1015,6 +1148,246 @@ async function renderMapIfPossible(){
     }
   });
   if (any) map.setBounds(bounds);
+}
+
+/* ══════════════════════════════════════════════════════
+   월간 스케줄 화면
+   ══════════════════════════════════════════════════════ */
+function todayMonthStr(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+
+async function loadMonthlyMeta(yyyyMm){
+  S.monthlyLoading = true; render();
+  try{
+    const schedQuery = window._fbQuery(window._fbRef(window._fbDb,'schedules'),
+      window._fbOrderByKey(), window._fbStartAt(yyyyMm+'-01'), window._fbEndAt(yyyyMm+'-31'));
+    const [holSnap, leaveSnap, schedSnap] = await Promise.all([
+      window._fbGet(window._fbRef(window._fbDb, 'monthlyHolidays/'+yyyyMm)),
+      window._fbGet(window._fbRef(window._fbDb, 'monthlyLeave/'+yyyyMm)),
+      window._fbGet(schedQuery),
+    ]);
+    S.monthlyHolidays = holSnap.exists() ? holSnap.val() : [];
+    S.monthlyLeave = leaveSnap.exists() ? leaveSnap.val() : {};
+    const allSched = schedSnap.exists() ? schedSnap.val() : {};
+    const counts = {};
+    Object.keys(allSched).forEach(date=>{
+      let n = 0;
+      Object.values((allSched[date]||{}).routes||{}).forEach(arr=>{ n += (arr||[]).length; });
+      counts[date] = n;
+    });
+    S.monthlyResultCounts = counts;
+    S.monthlyLoadedFor = yyyyMm;
+  } catch(e){
+    alert('월간 정보를 불러오는 중 오류가 발생했습니다: ' + e.message);
+  }
+  S.monthlyLoading = false;
+  render();
+}
+
+function setMonthlyMonth(v){
+  if (!v) return;
+  S.monthlyMonth = v;
+  S.monthlyLoadedFor = null;
+  render();
+}
+
+async function toggleMonthlyHoliday(dayNum){
+  const set = new Set(S.monthlyHolidays||[]);
+  if (set.has(dayNum)) set.delete(dayNum); else set.add(dayNum);
+  S.monthlyHolidays = Array.from(set).sort((a,b)=>a-b);
+  render();
+  await window._fbSet(window._fbRef(window._fbDb,'monthlyHolidays/'+S.monthlyMonth), S.monthlyHolidays);
+}
+async function toggleMonthlyLeave(techId, dayNum){
+  if (!S.monthlyLeave) S.monthlyLeave = {};
+  const cur = new Set(S.monthlyLeave[techId]||[]);
+  if (cur.has(dayNum)) cur.delete(dayNum); else cur.add(dayNum);
+  S.monthlyLeave[techId] = Array.from(cur).sort((a,b)=>a-b);
+  render();
+  await window._fbSet(window._fbRef(window._fbDb,'monthlyLeave/'+S.monthlyMonth+'/'+techId), S.monthlyLeave[techId]);
+}
+
+function buildMonthlyTab(){
+  if (!S.monthlyMonth) S.monthlyMonth = todayMonthStr();
+  if (S.monthlyLoadedFor !== S.monthlyMonth && !S.monthlyLoading){
+    loadMonthlyMeta(S.monthlyMonth);
+  }
+  const days = getMonthDates(S.monthlyMonth);
+  const techs = Object.values(S.technicians).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+
+  return `
+  <div class="card">
+    <h2>월간 스케줄 자동배정</h2>
+    <label class="field" style="max-width:200px"><b>대상 월</b>
+      <input type="month" value="${S.monthlyMonth}" onchange="setMonthlyMonth(this.value)">
+    </label>
+    ${S.monthlyLoading ? '<div class="muted">불러오는 중...</div>' : `
+      <b style="font-size:12.5px">이번 달 공통 휴무일 (회색 = 토·일요일, 자동 휴무)</b>
+      <p class="hint" style="margin-bottom:6px">공휴일 등 회사 전체가 쉬는 날짜를 눌러서 표시하세요.</p>
+      <div class="top-actions" style="flex-wrap:wrap">
+        ${days.map(d=>{
+          const weekend = d.dow===0 || d.dow===6;
+          const active = (S.monthlyHolidays||[]).includes(d.dayNum);
+          return `<button class="btn sm ${active||weekend?'primary':''}" ${weekend?'disabled':`onclick="toggleMonthlyHoliday(${d.dayNum})"`} style="min-width:34px;padding:5px 0">${d.dayNum}</button>`;
+        }).join('')}
+      </div>
+
+      <b style="font-size:12.5px;display:block;margin-top:18px">기사별 이번 달 연차일</b>
+      <p class="hint" style="margin-bottom:6px">기사 개인 휴가일을 눌러서 표시하세요. (공통 휴무일은 이미 빠져있어 누를 수 없습니다)</p>
+      ${techs.length ? techs.map(t=>`
+        <div style="margin-top:10px">
+          <div class="muted">${escapeHtml(t.name)}</div>
+          <div class="top-actions" style="margin-top:4px;flex-wrap:wrap">
+            ${days.map(d=>{
+              const weekend = d.dow===0 || d.dow===6;
+              const holiday = (S.monthlyHolidays||[]).includes(d.dayNum);
+              const onLeave = ((S.monthlyLeave&&S.monthlyLeave[t.id])||[]).includes(d.dayNum);
+              return `<button class="btn sm ${onLeave?'danger':''}" ${(weekend||holiday)?'disabled':`onclick="toggleMonthlyLeave('${t.id}',${d.dayNum})"`} style="min-width:34px;padding:5px 0">${d.dayNum}</button>`;
+            }).join('')}
+          </div>
+        </div>`).join('') : '<div class="muted">등록된 기사가 없습니다. 기사 관리 탭에서 먼저 추가해주세요.</div>'}
+
+      <div class="top-actions" style="margin-top:18px">
+        <button class="btn primary" onclick="runMonthlyAutoAssign()" ${S.monthlyRunning?'disabled':''}>${S.monthlyRunning?'생성 중...':'이번 달 자동배정 실행'}</button>
+      </div>
+      ${S.monthlyProgress ? `
+        <div class="progress-wrap"><div class="progress-bar" style="width:${Math.round(S.monthlyProgress.done/Math.max(1,S.monthlyProgress.total)*100)}%"></div></div>
+        <div class="muted">근무일 처리 중... ${S.monthlyProgress.done}/${S.monthlyProgress.total}일</div>
+      ` : ''}
+    `}
+  </div>
+  ${!S.monthlyLoading ? buildMonthCalendar() : ''}
+  `;
+}
+
+function buildMonthCalendar(){
+  const days = getMonthDates(S.monthlyMonth);
+  const counts = S.monthlyResultCounts || {};
+  const leadEmpty = days[0].dow;
+  const cells = [];
+  for (let i=0;i<leadEmpty;i++) cells.push('<div></div>');
+  days.forEach(d=>{
+    const working = isWorkingDay(d, S.monthlyHolidays||[]);
+    const cnt = counts[d.date];
+    cells.push(`
+      <div class="cal-cell ${working?'':'off'}" ${cnt!=null?`onclick="openMonthDay('${d.date}')" style="cursor:pointer"`:''}>
+        <div class="cal-daynum">${d.dayNum}</div>
+        ${cnt!=null ? `<span class="badge ok">${cnt}건</span>` : (working?'':'<span class="muted">휴무</span>')}
+      </div>`);
+  });
+  return `
+  <div class="card">
+    <h2>결과 달력</h2>
+    <p class="hint" style="margin-bottom:10px">건수가 표시된 날짜를 클릭하면 그날의 상세 경로를 보고 수정할 수 있습니다.</p>
+    <div class="cal-grid cal-head">${['일','월','화','수','목','금','토'].map(x=>`<div>${x}</div>`).join('')}</div>
+    <div class="cal-grid">${cells.join('')}</div>
+  </div>`;
+}
+
+async function runMonthlyAutoAssign(){
+  if (!confirm(S.monthlyMonth+' 달의 스케줄을 자동배정합니다. 이미 저장된 날짜가 있다면 그 내용은 덮어써집니다. 계속할까요?')) return;
+
+  const monthNum = Number(S.monthlyMonth.split('-')[1]);
+  const allDays = getMonthDates(S.monthlyMonth);
+  const workingDays = allDays.filter(d=>isWorkingDay(d, S.monthlyHolidays||[]));
+  if (!workingDays.length){ alert('이번 달에 근무일이 없습니다. 휴무일 설정을 확인해주세요.'); return; }
+
+  const techsAvailByDate = {};
+  workingDays.forEach(d=>{
+    techsAvailByDate[d.date] = Object.values(S.technicians)
+      .filter(t=>t.lat!=null && !((S.monthlyLeave&&S.monthlyLeave[t.id])||[]).includes(d.dayNum))
+      .map(t=>t.id);
+  });
+
+  const dueClients = Object.values(S.clients).filter(c=>c.active!==false && c.lat!=null && clientDueInMonth(c, monthNum));
+  if (!dueClients.length){ alert('이번 달에 방문 대상인 업체가 없습니다. (주소 좌표 확인 및 방문주기 설정을 확인해주세요)'); return; }
+  const dueClientInputs = dueClients.map(buildClientInput);
+
+  const assignment = distributeClientsAcrossWorkingDays(dueClientInputs, workingDays, techsAvailByDate);
+
+  S.monthlyRunning = true;
+  S.monthlyProgress = { done:0, total: workingDays.filter(d=>(assignment[d.date]||[]).length>0).length };
+  render();
+
+  const updates = {};
+  const resultCounts = {};
+  try{
+    for (const d of workingDays){
+      const dayClients = assignment[d.date] || [];
+      if (!dayClients.length) continue;
+      const techIds = techsAvailByDate[d.date];
+      if (!techIds.length){
+        updates['schedules/'+d.date] = { generatedAt: Date.now(), routes:{}, unassigned: dayClients.map(c=>c.id) };
+        resultCounts[d.date] = 0;
+        S.monthlyProgress.done++; render();
+        continue;
+      }
+      const techInputs = techIds.map(tid=>buildTechInput(S.technicians[tid]));
+      const techPoints = techInputs.map(t=>({ key:t.key, lat:t.lat, lng:t.lng }));
+      const clientPoints = dayClients.map(c=>({ key:c.key, lat:c.lat, lng:c.lng }));
+      const matrix = await buildMatrix(techPoints, clientPoints);
+      const result = generateSchedule({ technicians:techInputs, clients:dayClients, matrix });
+
+      const routes = {};
+      let cnt = 0;
+      techInputs.forEach(t=>{
+        const ev = evaluateRoute(t, result.routes[t.id]||[], matrix, {strict:false});
+        const timeline = ev ? ev.timeline : [];
+        routes[t.id] = timeline.map((s,i)=>({ order:i+1, clientId:s.clientId, name:s.name, arrive:s.arrive, visitStart:s.visitStart, depart:s.depart, travelMin:s.travelMin }));
+        cnt += timeline.length;
+      });
+      updates['schedules/'+d.date] = { generatedAt: Date.now(), routes, unassigned: result.unassigned };
+      resultCounts[d.date] = cnt;
+      S.monthlyProgress.done++;
+      render();
+    }
+    await window._fbUpdate(window._fbRef(window._fbDb), updates);
+    S.monthlyResultCounts = Object.assign({}, S.monthlyResultCounts, resultCounts);
+  } catch(e){
+    alert('월간 자동배정 중 오류가 발생했습니다: ' + e.message);
+  }
+  S.monthlyRunning = false;
+  S.monthlyProgress = null;
+  render();
+}
+
+function openMonthDay(date){ loadSavedScheduleForEditing(date); }
+
+async function loadSavedScheduleForEditing(date){
+  S.scheduleLoadingSaved = true; render();
+  try{
+    const snap = await window._fbGet(window._fbRef(window._fbDb, 'schedules/'+date));
+    if (!snap.exists()){
+      alert('저장된 일정이 없습니다.');
+      S.scheduleLoadingSaved = false; render();
+      return;
+    }
+    const data = snap.val();
+    const techIds = Object.keys(data.routes||{});
+    const clientIds = new Set(data.unassigned||[]);
+    techIds.forEach(tid => (data.routes[tid]||[]).forEach(s => clientIds.add(s.clientId)));
+
+    const techInputs = techIds.map(tid=>S.technicians[tid]).filter(Boolean).map(buildTechInput);
+    const clientInputs = Array.from(clientIds).map(cid=>S.clients[cid]).filter(Boolean).map(buildClientInput);
+
+    const techPoints = techInputs.map(t=>({ key:t.key, lat:t.lat, lng:t.lng }));
+    const clientPoints = clientInputs.map(c=>({ key:c.key, lat:c.lat, lng:c.lng }));
+    const matrix = (techPoints.length && clientPoints.length) ? await buildMatrix(techPoints, clientPoints) : new Map();
+
+    S.scheduleTechList = techInputs;
+    S.scheduleClientMap = Object.fromEntries(clientInputs.map(c=>[c.id,c]));
+    S.scheduleMatrix = matrix;
+    S.scheduleOrder = {};
+    techInputs.forEach(t=>{
+      S.scheduleOrder[t.id] = (data.routes[t.id]||[]).map(s=>s.clientId).filter(cid=>S.scheduleClientMap[cid]);
+    });
+    S.scheduleUnassigned = (data.unassigned||[]).filter(cid=>S.scheduleClientMap[cid]);
+    S.scheduleDate = date;
+    S.tab = 'schedule';
+  } catch(e){
+    alert('일정을 불러오는 중 오류가 발생했습니다: ' + e.message);
+  }
+  S.scheduleLoadingSaved = false;
+  render();
 }
 
 /* ══════════════════════════════════════════════════════
