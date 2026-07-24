@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="방역 스케줄">
+<meta name="theme-color" content="#1E7A4C">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
+<title>방역 스케줄 자동배정</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=080720659ab562b4f7c2a6a49e3aadc9&libraries=services&autoload=false"></script>
+
+<!-- ① Firebase SDK 초기화 (module 스크립트) -->
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
+import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
+         setPersistence, browserLocalPersistence }
+  from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
+import { getDatabase, ref, onValue, set, update, remove, get }
+  from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js';
+
+/* ══ Firebase 설정 ══
+   ★★★ 아래 값을 Firebase 콘솔 → 프로젝트 설정 → 웹앱 → SDK 설정에서 복사한 값으로
+   반드시 바꿔주세요. 지금은 임시 값이라 이대로 두면 로그인/저장이 동작하지 않습니다. ★★★
+*/
+const FIREBASE_CONFIG = {
+  apiKey:            "AIzaSyDDCQvmkncYJ_Tduvz3COQ-zE74UeOebMA",
+  authDomain:        "pabre-schedule-auto.firebaseapp.com",
+  databaseURL:       "https://pabre-schedule-auto-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:         "pabre-schedule-auto",
+  storageBucket:     "pabre-schedule-auto.firebasestorage.app",
+  messagingSenderId: "1017596181640",
+  appId:             "1:1017596181640:web:c89641152d6655f324333d"
+};
+
+const app  = initializeApp(FIREBASE_CONFIG);
+const auth = getAuth(app);
+const db   = getDatabase(app);
+
+window._fbAuth = auth;
+window._fbDb   = db;
+window._fbRef        = ref;
+window._fbOnValue    = onValue;
+window._fbSet        = set;
+window._fbUpdate     = update;
+window._fbRemove     = remove;
+window._fbGet        = get;
+window._fbSignIn     = (email, pw) => signInWithEmailAndPassword(auth, email, pw);
+window._fbPersist    = () => setPersistence(auth, browserLocalPersistence);
+window._fbSignOut    = () => signOut(auth);
+window._fbOnAuth     = (cb) => onAuthStateChanged(auth, cb);
+
+window.dispatchEvent(new Event('firebase-ready'));
+</script>
+
+<!-- ② 카카오맵 SDK 준비 (지오코딩용) -->
+<script>
+window._kakaoReadyPromise = new Promise((resolve) => {
+  window.addEventListener('load', () => {
+    if (window.kakao && kakao.maps) {
+      kakao.maps.load(() => {
+        window._geocoder = new kakao.maps.services.Geocoder();
+        window._places = new kakao.maps.services.Places();
+        resolve();
+      });
+    } else {
+      resolve(); // 카카오 SDK 로드 실패 시에도 앱은 계속 동작(지오코딩/지도만 불가)
+    }
+  });
+});
+</script>
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#fff;--bg2:#f6f8f7;--bg3:#ecefed;
+  --text:#1c1c1c;--text2:#666;--text3:#aaa;
+  --border:#dfe3e0;--border2:#c5cac6;
+  --primary:#1E7A4C;--pl:#E8F5EE;--pd:#155C39;
+  --red:#b91c1c;--radius:8px;--rlg:12px;
+}
+html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans KR",sans-serif;font-size:13px;color:var(--text);background:var(--bg2)}
+#root{min-height:100%;display:flex;flex-direction:column}
+.app{display:flex;flex-direction:column;min-height:100vh}
+.topbar{display:flex;align-items:center;gap:10px;padding:0 16px;height:54px;background:var(--bg);border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap}
+.logo{font-size:16px;font-weight:700;color:var(--primary)}
+.logo span{font-weight:300;color:var(--text2);margin-left:4px}
+.spacer{flex:1}
+.tabbar{display:flex;gap:2px;background:var(--bg);border-bottom:1px solid var(--border);padding:0 12px;overflow-x:auto}
+.tab-btn{padding:11px 14px;font-size:13px;cursor:pointer;color:var(--text2);border-bottom:2px solid transparent;white-space:nowrap}
+.tab-btn.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+.main{flex:1;padding:18px 20px 60px}
+.card{background:var(--bg);border:1px solid var(--border);border-radius:var(--rlg);padding:16px;margin-bottom:16px}
+.card h2{font-size:14px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
+th{color:var(--text2);font-weight:600;background:var(--bg2)}
+tr:last-child td{border-bottom:none}
+.btn{display:inline-flex;align-items:center;gap:5px;padding:7px 13px;border:1px solid var(--border2);border-radius:var(--radius);background:var(--bg);color:var(--text);font-size:12.5px;cursor:pointer;white-space:nowrap;font-family:inherit}
+.btn:hover{background:var(--bg2)}
+.btn.primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+.btn.primary:hover{background:var(--pd)}
+.btn.danger{color:var(--red);border-color:#f3b4b4}
+.btn.danger:hover{background:#fff5f5}
+.btn.sm{padding:4px 9px;font-size:11.5px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.badge{display:inline-block;padding:2px 7px;border-radius:20px;font-size:10.5px;font-weight:600}
+.badge.est{background:#FEF3C7;color:#92400E}
+.badge.ok{background:var(--pl);color:var(--pd)}
+.badge.warn{background:#FEE2E2;color:var(--red)}
+.badge.off{background:var(--bg3);color:var(--text3)}
+input[type=text],input[type=number],input[type=time],input[type=date],textarea,select{
+  width:100%;padding:8px 10px;border:1px solid var(--border2);border-radius:var(--radius);font-size:13px;font-family:inherit;background:var(--bg);color:var(--text)}
+textarea{resize:vertical;min-height:56px}
+label.field{display:block;margin-bottom:10px;font-size:12px;color:var(--text2)}
+label.field b{display:block;margin-bottom:4px;color:var(--text);font-weight:600;font-size:12.5px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.modal-box{background:var(--bg);border-radius:var(--rlg);padding:20px;width:100%;max-width:460px;max-height:90vh;overflow-y:auto}
+.modal-box h3{margin-bottom:14px;font-size:15px}
+.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.login-wrap{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
+.login-card{background:var(--bg);border:1px solid var(--border);border-radius:var(--rlg);padding:32px;width:100%;max-width:340px;text-align:center}
+.login-card .logo{font-size:20px;margin-bottom:20px;display:block}
+.err{color:var(--red);font-size:12px;margin-top:8px}
+.muted{color:var(--text3);font-size:11.5px}
+.hint{color:var(--text2);font-size:11.5px;margin-top:4px}
+.checklist{max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius);padding:8px}
+.checklist label{display:flex;align-items:center;gap:8px;padding:5px 4px;font-size:12.5px;cursor:pointer}
+.checklist input{width:auto}
+.stop-card{border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:10px}
+.stop-order{width:22px;height:22px;border-radius:50%;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex-shrink:0}
+.stop-info{flex:1;min-width:0}
+.stop-info .name{font-weight:600;font-size:13px}
+.stop-info .time{color:var(--text2);font-size:11.5px;margin-top:2px}
+.stop-actions{display:flex;gap:4px;flex-shrink:0;align-items:center}
+.stop-actions select{width:auto;font-size:11.5px;padding:4px 6px}
+.tech-col{border:1px solid var(--border);border-radius:var(--rlg);padding:14px;margin-bottom:14px;background:var(--bg)}
+.tech-col h3{font-size:13.5px;margin-bottom:10px}
+.progress-wrap{background:var(--bg3);border-radius:20px;height:8px;overflow:hidden;margin:10px 0}
+.progress-bar{background:var(--primary);height:100%;transition:width .2s}
+#map{width:100%;height:360px;border-radius:var(--radius);border:1px solid var(--border);margin-top:14px}
+.icon-btn{background:none;border:none;cursor:pointer;color:var(--text2);font-size:14px;padding:2px 5px}
+.icon-btn:hover{color:var(--primary)}
+.top-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+@media (max-width:640px){ .row2{grid-template-columns:1fr} .main{padding:14px} }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="modal-root"></div>
+
+<script>
+/* ══════════════════════════════════════════════════════
+   상수 & 전역 상태
+   ══════════════════════════════════════════════════════ */
+const ADMIN_EMAIL = 'admin@route.local'; // Firebase Auth에 이 이메일로 계정을 만들어야 로그인됩니다
+const KAKAO_REST_KEY = '6435aebb978a695cca323716e598fe71';
+const AVG_SPEED_KMH = 25; // 카카오 길찾기 API가 실패(승인 전 등)할 때 대체로 쓰는 가정 평균속도
+const MAP_COLORS = ['#1E7A4C','#2563EB','#B45309','#7C3AED','#DC2626','#0891B2','#65A30D','#DB2777'];
+
+const S = {
+  authed: false,
+  authChecked: false,
+  loginError: '',
+  tab: 'tech',
+  technicians: {},
+  clients: {},
+  durationRules: [],
+  scheduleDate: todayStr(),
+  includeTechIds: null,
+  includeClientIds: null,
+  scheduleTechList: null,
+  scheduleClientMap: null,
+  scheduleMatrix: null,
+  scheduleOrder: null,
+  scheduleUnassigned: null,
+  genRunning: false,
+  genProgress: null,
+  genEstimateCount: 0,
+  uploadBusy: false,
+  uploadLog: [],
+};
+
+/* ══════════════════════════════════════════════════════
+   유틸
+   ══════════════════════════════════════════════════════ */
+function todayStr(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function timeToMin(t){ if(!t) return null; const p=t.split(':'); return (+p[0])*60+(+(p[1]||0)); }
+function minToTime(min){ if(min==null||isNaN(min)) return '-'; min=((Math.round(min)%1440)+1440)%1440; const h=Math.floor(min/60), m=min%60; return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'); }
+function uid(){ return (crypto.randomUUID ? crypto.randomUUID() : 'id'+Date.now()+Math.random().toString(16).slice(2)); }
+function escapeHtml(s){ return String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function showModal(html){ document.getElementById('modal-root').innerHTML = html; }
+function closeModal(){ document.getElementById('modal-root').innerHTML=''; }
+
+/* ══════════════════════════════════════════════════════
+   렌더링 뼈대
+   ══════════════════════════════════════════════════════ */
+function render(){
+  const root = document.getElementById('root');
+  if (!S.authChecked){ root.innerHTML = '<div class="login-wrap"><div class="muted">불러오는 중...</div></div>'; return; }
+  if (!S.authed){ root.innerHTML = buildLogin(); return; }
+  root.innerHTML = buildApp();
+  if (S.tab==='schedule' && S.scheduleOrder) renderMapIfPossible();
+}
+
+function buildLogin(){
+  return `
+  <div class="login-wrap">
+    <div class="login-card">
+      <span class="logo">🧪 방역 스케줄</span>
+      <label class="field" style="text-align:left"><b>비밀번호</b>
+        <input type="password" id="loginPw" placeholder="비밀번호 입력" onkeydown="if(event.key==='Enter') doLogin()">
+      </label>
+      <button class="btn primary" style="width:100%;justify-content:center" onclick="doLogin()">로그인</button>
+      ${S.loginError ? `<div class="err">${escapeHtml(S.loginError)}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+async function doLogin(){
+  const pw = document.getElementById('loginPw').value;
+  if (!pw){ S.loginError='비밀번호를 입력해주세요.'; render(); return; }
+  try{
+    await window._fbPersist();
+    await window._fbSignIn(ADMIN_EMAIL, pw);
+    S.loginError='';
+  }catch(e){
+    S.loginError = '비밀번호가 올바르지 않습니다.';
+    render();
+  }
+}
+function doLogout(){ window._fbSignOut(); }
+
+function buildApp(){
+  return `
+  <div class="app">
+    <div class="topbar">
+      <span class="logo">🧪 방역 스케줄<span>자동배정</span></span>
+      <div class="spacer"></div>
+      <button class="btn sm" onclick="doLogout()">로그아웃</button>
+    </div>
+    <div class="tabbar">
+      ${tabBtn('tech','기사 관리')}
+      ${tabBtn('clients','업체 관리')}
+      ${tabBtn('rules','평수 구간표')}
+      ${tabBtn('schedule','스케줄 생성')}
+    </div>
+    <div class="main">
+      ${S.tab==='tech' ? buildTechTab() : ''}
+      ${S.tab==='clients' ? buildClientsTab() : ''}
+      ${S.tab==='rules' ? buildRulesTab() : ''}
+      ${S.tab==='schedule' ? buildScheduleTab() : ''}
+    </div>
+  </div>`;
+}
+function tabBtn(id,label){ return `<div class="tab-btn ${S.tab===id?'active':''}" onclick="setTab('${id}')">${label}</div>`; }
+function setTab(id){ S.tab=id; render(); }
+
+/* ══════════════════════════════════════════════════════
+   기사 관리
+   ══════════════════════════════════════════════════════ */
+function buildTechTab(){
+  const list = Object.values(S.technicians).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  return `
+  <div class="card">
+    <h2>기사 목록</h2>
+    <div class="top-actions" style="margin-bottom:12px">
+      <button class="btn primary" onclick="openTechModal()">+ 기사 추가</button>
+    </div>
+    <table>
+      <thead><tr><th>이름</th><th>출발지 주소</th><th>근무시간</th><th style="width:90px"></th></tr></thead>
+      <tbody>
+        ${list.length ? list.map(t=>`
+          <tr>
+            <td>${escapeHtml(t.name)}</td>
+            <td>${escapeHtml(t.address||'')} ${t.lat!=null? '<span class="badge ok">좌표OK</span>':'<span class="badge warn">좌표없음</span>'}</td>
+            <td>${escapeHtml(t.workStart||'')} ~ ${escapeHtml(t.workEnd||'')}</td>
+            <td>
+              <button class="icon-btn" onclick="openTechModal('${t.id}')" title="수정">✏️</button>
+              <button class="icon-btn" onclick="deleteTech('${t.id}')" title="삭제">🗑️</button>
+            </td>
+          </tr>`).join('') : `<tr><td colspan="4" class="muted">등록된 기사가 없습니다.</td></tr>`}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function openTechModal(id){
+  const t = id ? S.technicians[id] : { name:'', address:'', workStart:'09:00', workEnd:'18:00' };
+  showModal(`
+  <div class="modal-backdrop" onclick="if(event.target===this) closeModal()">
+    <div class="modal-box">
+      <h3>${id?'기사 정보 수정':'기사 추가'}</h3>
+      <label class="field"><b>이름</b><input type="text" id="mTechName" value="${escapeHtml(t.name)}"></label>
+      <label class="field"><b>출발지 주소 (예: 사무실 주소)</b><input type="text" id="mTechAddr" value="${escapeHtml(t.address||'')}"></label>
+      <div id="mTechGeoMsg" class="hint"></div>
+      <div class="row2">
+        <label class="field"><b>근무 시작</b><input type="time" id="mTechStart" value="${t.workStart||'09:00'}"></label>
+        <label class="field"><b>근무 종료</b><input type="time" id="mTechEnd" value="${t.workEnd||'18:00'}"></label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" onclick="closeModal()">취소</button>
+        <button class="btn primary" onclick="saveTech('${id||''}')">저장</button>
+      </div>
+    </div>
+  </div>`);
+}
+
+async function saveTech(id){
+  const name = document.getElementById('mTechName').value.trim();
+  const address = document.getElementById('mTechAddr').value.trim();
+  const workStart = document.getElementById('mTechStart').value;
+  const workEnd = document.getElementById('mTechEnd').value;
+  if (!name){ alert('이름을 입력해주세요.'); return; }
+  if (!address){ alert('출발지 주소를 입력해주세요.'); return; }
+  const msgEl = document.getElementById('mTechGeoMsg');
+  msgEl.textContent = '주소 확인 중...';
+  const geo = await geocodeAddress(address);
+  if (!geo){
+    msgEl.innerHTML = '<span style="color:var(--red)">주소를 찾지 못했습니다. 더 정확한 주소로 다시 입력해주세요.</span>';
+    return;
+  }
+  const tid = id || uid();
+  const data = { id: tid, name, address, lat: geo.lat, lng: geo.lng, workStart, workEnd };
+  await window._fbSet(window._fbRef(window._fbDb, 'technicians/'+tid), data);
+  closeModal();
+}
+function deleteTech(id){
+  if (!confirm('이 기사를 삭제할까요?')) return;
+  window._fbRemove(window._fbRef(window._fbDb, 'technicians/'+id));
+}
+
+/* ══════════════════════════════════════════════════════
+   업체 관리
+   ══════════════════════════════════════════════════════ */
+function buildClientsTab(){
+  const list = Object.values(S.clients).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  return `
+  <div class="card">
+    <h2>업체 목록 (${list.length}곳)</h2>
+    <div class="top-actions" style="margin-bottom:12px">
+      <button class="btn primary" onclick="openClientModal()">+ 업체 추가</button>
+      <label class="btn" style="cursor:pointer">
+        엑셀로 일괄 업로드
+        <input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleClientExcel(event)">
+      </label>
+      <button class="btn" onclick="downloadTemplate()">엑셀 양식 받기</button>
+      ${S.uploadBusy ? `<span class="muted">업로드 중... ${S.uploadLog.length}건 처리됨</span>` : ''}
+    </div>
+    <table>
+      <thead><tr><th>상호명</th><th>주소</th><th>영업시간</th><th>소독가능시간</th><th>평수</th><th>사용</th><th style="width:80px"></th></tr></thead>
+      <tbody>
+        ${list.length ? list.map(c=>`
+          <tr>
+            <td>${escapeHtml(c.name)}</td>
+            <td>${escapeHtml(c.address||'')} ${c.lat!=null? '<span class="badge ok">좌표OK</span>':'<span class="badge warn">좌표없음</span>'}</td>
+            <td>${escapeHtml(c.bizStart||'-')}~${escapeHtml(c.bizEnd||'-')}</td>
+            <td>${escapeHtml(c.availStart||'-')}~${escapeHtml(c.availEnd||'-')}</td>
+            <td>${c.pyeong ?? '-'}</td>
+            <td>${c.active===false ? '<span class="badge off">중지</span>' : '<span class="badge ok">사용</span>'}</td>
+            <td>
+              <button class="icon-btn" onclick="openClientModal('${c.id}')" title="수정">✏️</button>
+              <button class="icon-btn" onclick="deleteClient('${c.id}')" title="삭제">🗑️</button>
+            </td>
+          </tr>`).join('') : `<tr><td colspan="7" class="muted">등록된 업체가 없습니다.</td></tr>`}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function openClientModal(id){
+  const c = id ? S.clients[id] : { name:'', address:'', bizStart:'09:00', bizEnd:'18:00', availStart:'09:00', availEnd:'18:00', pyeong:0, memo:'', active:true };
+  showModal(`
+  <div class="modal-backdrop" onclick="if(event.target===this) closeModal()">
+    <div class="modal-box">
+      <h3>${id?'업체 정보 수정':'업체 추가'}</h3>
+      <label class="field"><b>상호명</b><input type="text" id="mCName" value="${escapeHtml(c.name)}"></label>
+      <label class="field"><b>주소</b><input type="text" id="mCAddr" value="${escapeHtml(c.address||'')}"></label>
+      <div id="mCGeoMsg" class="hint"></div>
+      <div class="row2">
+        <label class="field"><b>영업 시작</b><input type="time" id="mCBizStart" value="${c.bizStart||'09:00'}"></label>
+        <label class="field"><b>영업 종료</b><input type="time" id="mCBizEnd" value="${c.bizEnd||'18:00'}"></label>
+      </div>
+      <div class="row2">
+        <label class="field"><b>소독가능 시작</b><input type="time" id="mCAvailStart" value="${c.availStart||'09:00'}"></label>
+        <label class="field"><b>소독가능 종료</b><input type="time" id="mCAvailEnd" value="${c.availEnd||'18:00'}"></label>
+      </div>
+      <label class="field"><b>평수</b><input type="number" min="0" id="mCPyeong" value="${c.pyeong ?? 0}"></label>
+      <label class="field"><b>메모</b><textarea id="mCMemo">${escapeHtml(c.memo||'')}</textarea></label>
+      <label class="field" style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="mCActive" style="width:auto" ${c.active!==false?'checked':''}> 자동배정 대상에 포함(사용)</label>
+      <div class="modal-actions">
+        <button class="btn" onclick="closeModal()">취소</button>
+        <button class="btn primary" onclick="saveClient('${id||''}')">저장</button>
+      </div>
+    </div>
+  </div>`);
+}
+
+async function saveClient(id){
+  const name = document.getElementById('mCName').value.trim();
+  const address = document.getElementById('mCAddr').value.trim();
+  const bizStart = document.getElementById('mCBizStart').value;
+  const bizEnd = document.getElementById('mCBizEnd').value;
+  const availStart = document.getElementById('mCAvailStart').value;
+  const availEnd = document.getElementById('mCAvailEnd').value;
+  const pyeong = Number(document.getElementById('mCPyeong').value)||0;
+  const memo = document.getElementById('mCMemo').value.trim();
+  const active = document.getElementById('mCActive').checked;
+  if (!name){ alert('상호명을 입력해주세요.'); return; }
+  if (!address){ alert('주소를 입력해주세요.'); return; }
+  const msgEl = document.getElementById('mCGeoMsg');
+  msgEl.textContent = '주소 확인 중...';
+  const geo = await geocodeAddress(address);
+  if (!geo){
+    msgEl.innerHTML = '<span style="color:var(--red)">주소를 찾지 못했습니다. 더 정확한 주소로 다시 입력해주세요.</span>';
+    return;
+  }
+  const cid = id || uid();
+  const data = { id:cid, name, address, lat:geo.lat, lng:geo.lng, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active };
+  await window._fbSet(window._fbRef(window._fbDb, 'clients/'+cid), data);
+  closeModal();
+}
+function deleteClient(id){
+  if (!confirm('이 업체를 삭제할까요?')) return;
+  window._fbRemove(window._fbRef(window._fbDb, 'clients/'+id));
+}
+
+function downloadTemplate(){
+  const ws = XLSX.utils.json_to_sheet([
+    {상호명:'예시식당', 주소:'서울시 강남구 테헤란로 1', 영업시작:'09:00', 영업종료:'22:00', 소독가능시작:'14:00', 소독가능종료:'17:00', 평수:30, 메모:''}
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '업체목록');
+  XLSX.writeFile(wb, '업체_업로드_양식.xlsx');
+}
+
+function normExcelTime(v){
+  if (v===''||v==null) return '';
+  if (typeof v === 'number'){
+    const totalMin = Math.round(v*24*60) % 1440;
+    return minToTime(totalMin);
+  }
+  const s = String(v).trim();
+  const m = s.match(/^(\d{1,2}):(\d{2})/);
+  if (m) return m[1].padStart(2,'0')+':'+m[2];
+  return '';
+}
+
+async function handleClientExcel(evt){
+  const file = evt.target.files[0];
+  evt.target.value = '';
+  if (!file) return;
+  S.uploadBusy = true; S.uploadLog = []; render();
+  try{
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type:'array', cellDates:false });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(ws, { defval:'' });
+    for (const row of rows){
+      const name = String(row['상호명']||'').trim();
+      const address = String(row['주소']||'').trim();
+      if (!name || !address) continue;
+      const bizStart = normExcelTime(row['영업시작']);
+      const bizEnd = normExcelTime(row['영업종료']);
+      const availStart = normExcelTime(row['소독가능시작']);
+      const availEnd = normExcelTime(row['소독가능종료']);
+      const pyeong = Number(String(row['평수']||'0').replace(/[^0-9.]/g,'')) || 0;
+      const memo = String(row['메모']||'').trim();
+
+      // 같은 상호명+주소가 이미 있으면 새로 만들지 않고 기존 업체 정보를 갱신한다 (재업로드 시 중복 생성 방지)
+      const existing = Object.values(S.clients).find(c=>c.name===name && c.address===address);
+      let lat = existing?.lat, lng = existing?.lng;
+      if (lat==null || lng==null){
+        const geo = await geocodeAddress(address);
+        if (geo){ lat=geo.lat; lng=geo.lng; }
+      }
+      const cid = existing ? existing.id : uid();
+      const data = { id:cid, name, address, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active:true };
+      if (lat!=null) data.lat = lat;
+      if (lng!=null) data.lng = lng;
+      await window._fbSet(window._fbRef(window._fbDb, 'clients/'+cid), data);
+      S.uploadLog.push(name);
+      render();
+    }
+  } catch(e){
+    alert('엑셀 업로드 중 오류가 발생했습니다: ' + e.message);
+  }
+  S.uploadBusy = false; render();
+}
+
+/* ══════════════════════════════════════════════════════
+   평수 구간표
+   ══════════════════════════════════════════════════════ */
+function buildRulesTab(){
+  const rules = (S.durationRules||[]).slice().sort((a,b)=>a.maxPyeong-b.maxPyeong);
+  return `
+  <div class="card">
+    <h2>평수별 소독 소요시간 구간표</h2>
+    <p class="hint" style="margin-bottom:12px">업체의 평수가 "이하"인 첫 구간의 소요시간이 적용됩니다. 가장 큰 구간을 넘는 평수는 마지막 구간 값이 그대로 적용됩니다. (구간표가 비어있으면 기본 30분이 적용됩니다)</p>
+    <table>
+      <thead><tr><th>최대 평수 (이하)</th><th>소요시간(분)</th><th style="width:50px"></th></tr></thead>
+      <tbody>
+        ${rules.map(r=>`
+          <tr>
+            <td><input type="number" min="0" value="${r.maxPyeong}" onchange="editRule('${r.id}','maxPyeong',this.value)"></td>
+            <td><input type="number" min="1" value="${r.minutes}" onchange="editRule('${r.id}','minutes',this.value)"></td>
+            <td><button class="icon-btn" onclick="removeRule('${r.id}')">🗑️</button></td>
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    <div class="top-actions" style="margin-top:12px">
+      <button class="btn" onclick="addRule()">+ 구간 추가</button>
+      <button class="btn primary" onclick="saveRules()">저장</button>
+    </div>
+  </div>`;
+}
+function addRule(){ if(!S.durationRules) S.durationRules=[]; S.durationRules.push({id:uid(),maxPyeong:0,minutes:20}); render(); }
+function removeRule(id){ S.durationRules = S.durationRules.filter(r=>r.id!==id); render(); }
+function editRule(id,field,val){ const r=S.durationRules.find(r=>r.id===id); if(r) r[field]=Number(val)||0; }
+async function saveRules(){
+  const rules = (S.durationRules||[]).slice().sort((a,b)=>a.maxPyeong-b.maxPyeong);
+  await window._fbSet(window._fbRef(window._fbDb,'durationRules'), rules);
+  alert('저장되었습니다.');
+}
+function getDurationForPyeong(pyeong){
+  const rules = (S.durationRules||[]).slice().sort((a,b)=>a.maxPyeong-b.maxPyeong);
+  if (!rules.length) return 30;
+  for (const r of rules){ if (pyeong <= r.maxPyeong) return r.minutes; }
+  return rules[rules.length-1].minutes;
+}
+
+/* ══════════════════════════════════════════════════════
+   카카오 지오코딩 / 이동시간
+   ══════════════════════════════════════════════════════ */
+async function geocodeAddress(address){
+  await window._kakaoReadyPromise;
+  if (!window._geocoder) return null;
+  const byAddress = await new Promise(resolve=>{
+    window._geocoder.addressSearch(address, (result, status)=>{
+      if (status===kakao.maps.services.Status.OK && result[0]) resolve({lat:+result[0].y, lng:+result[0].x});
+      else resolve(null);
+    });
+  });
+  if (byAddress) return byAddress;
+  if (!window._places) return null;
+  return new Promise(resolve=>{
+    window._places.keywordSearch(address, (result, status)=>{
+      if (status===kakao.maps.services.Status.OK && result[0]) resolve({lat:+result[0].y, lng:+result[0].x});
+      else resolve(null);
+    });
+  });
+}
+
+const travelMemCache = new Map();
+function coordTag(p){ return (p.lat.toFixed(4)+'_'+p.lng.toFixed(4)).replace(/\./g,'d').replace(/-/g,'n'); }
+
+async function fetchDirectionsMinutes(origin, dest){
+  try{
+    const url = `https://apis-navi.kakaomobility.com/v1/directions?origin=${origin.lng},${origin.lat}&destination=${dest.lng},${dest.lat}&priority=RECOMMEND`;
+    const res = await fetch(url, { headers: { Authorization: `KakaoAK ${KAKAO_REST_KEY}` } });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const sec = data && data.routes && data.routes[0] && data.routes[0].summary && data.routes[0].summary.duration;
+    if (typeof sec !== 'number') return null;
+    return Math.max(1, Math.round(sec/60));
+  }catch(e){ return null; }
+}
+function haversineMinutes(a,b){
+  const R=6371, toRad=d=>d*Math.PI/180;
+  const dLat=toRad(b.lat-a.lat), dLng=toRad(b.lng-a.lng);
+  const s = Math.sin(dLat/2)**2 + Math.cos(toRad(a.lat))*Math.cos(toRad(b.lat))*Math.sin(dLng/2)**2;
+  const km = 2*R*Math.asin(Math.sqrt(s));
+  return Math.max(1, Math.round(km / AVG_SPEED_KMH * 60));
+}
+
+// 카카오 길찾기(모빌리티 API) 승인 전이거나 호출 실패 시 직선거리 추정으로 자동 대체된다.
+// 결과는 travelCache에 저장해 같은 좌표쌍을 반복 계산하지 않는다.
+async function getTravelMinutes(a,b){
+  const key = coordTag(a)+'__'+coordTag(b);
+  if (travelMemCache.has(key)) return travelMemCache.get(key);
+  try{
+    const snap = await window._fbGet(window._fbRef(window._fbDb, 'travelCache/'+key));
+    if (snap.exists()){
+      const v = snap.val();
+      const res = { minutes: v.minutes, source: v.source||'kakao' };
+      travelMemCache.set(key, res);
+      return res;
+    }
+  }catch(e){ /* 캐시 조회 실패는 무시하고 새로 계산 */ }
+  let minutes = await fetchDirectionsMinutes(a,b);
+  let source = 'kakao';
+  if (minutes==null){ minutes = haversineMinutes(a,b); source='estimate'; }
+  const res = { minutes, source };
+  travelMemCache.set(key, res);
+  window._fbSet(window._fbRef(window._fbDb,'travelCache/'+key), {minutes, source, updatedAt: Date.now()}).catch(()=>{});
+  return res;
+}
+
+async function buildMatrix(techPoints, clientPoints){
+  const pairs = [];
+  for (const t of techPoints) for (const c of clientPoints) pairs.push([t,c]);
+  for (const a of clientPoints) for (const b of clientPoints) if (a.key!==b.key) pairs.push([a,b]);
+  S.genProgress = { done:0, total: pairs.length };
+  S.genEstimateCount = 0;
+  const matrix = new Map();
+  let idx = 0;
+  async function worker(){
+    while (idx < pairs.length){
+      const my = idx++;
+      const [p,q] = pairs[my];
+      const res = await getTravelMinutes(p,q);
+      matrix.set(p.key+'|'+q.key, res.minutes);
+      if (res.source==='estimate') S.genEstimateCount++;
+      S.genProgress.done++;
+      if (S.genProgress.done % 3 === 0 || S.genProgress.done===S.genProgress.total) render();
+    }
+  }
+  const CONC = 4;
+  await Promise.all(Array.from({length:Math.max(1,Math.min(CONC,pairs.length))}, worker));
+  return matrix;
+}
+
+/* ══════════════════════════════════════════════════════
+   스케줄링 알고리즘 (순수 함수 — 좌표/시간창/이동시간표만 받아 계산)
+   ══════════════════════════════════════════════════════ */
+function getMatrixMin(matrix, aKey, bKey){
+  if (aKey===bKey) return 0;
+  if (matrix.has(aKey+'|'+bKey)) return matrix.get(aKey+'|'+bKey);
+  if (matrix.has(bKey+'|'+aKey)) return matrix.get(bKey+'|'+aKey);
+  return null;
+}
+
+// strict=true: 시간창/근무시간을 위반하면 null 반환(자동배정 탐색용)
+// strict=false: 위반해도 계산은 하되 violated 플래그로 표시(수동조정 결과 표시용)
+function evaluateRoute(tech, stops, matrix, opts){
+  const strict = !opts || opts.strict !== false;
+  let prevKey = tech.key, prevDepart = tech.workStartMin;
+  const timeline = [];
+  let hasViolation = false;
+  for (const c of stops){
+    const travel = getMatrixMin(matrix, prevKey, c.key);
+    if (travel==null && strict) return null;
+    const arrive = prevDepart + (travel??0);
+    const visitStart = Math.max(arrive, c.availStartMin);
+    const depart = visitStart + c.duration;
+    const violated = (visitStart + c.duration > c.availEndMin) || (travel==null);
+    if (violated){
+      if (strict) return null;
+      hasViolation = true;
+    }
+    timeline.push({ clientId:c.id, name:c.name, arrive, visitStart, depart, travelMin: travel??0, violated });
+    prevKey = c.key; prevDepart = depart;
+  }
+  if (prevDepart > tech.workEndMin){
+    if (strict) return null;
+    hasViolation = true;
+  }
+  return { finish: prevDepart, timeline, hasViolation };
+}
+
+function generateSchedule({ technicians, clients, matrix }){
+  const routes = {};
+  technicians.forEach(t => routes[t.id] = []);
+  let pending = clients.slice();
+  let progress = true;
+
+  while (pending.length && progress){
+    progress = false;
+    let best = null;
+    for (const client of pending){
+      for (const t of technicians){
+        const stops = routes[t.id];
+        const baseFinish = evaluateRoute(t, stops, matrix, {strict:false}).finish;
+        for (let pos=0; pos<=stops.length; pos++){
+          const trial = stops.slice(0,pos).concat([client]).concat(stops.slice(pos));
+          const ev = evaluateRoute(t, trial, matrix, {strict:true});
+          if (!ev) continue;
+          const cost = ev.finish - baseFinish;
+          if (!best || cost < best.cost) best = { techId:t.id, pos, cost, client };
+        }
+      }
+    }
+    if (best){
+      routes[best.techId].splice(best.pos, 0, best.client);
+      pending = pending.filter(c => c.id !== best.client.id);
+      progress = true;
+    }
+  }
+
+  // 국소 개선: 기사별 경로 안에서 두 방문의 순서를 바꿔 완료시각이 앞당겨지면 채택 (반복)
+  for (const t of technicians){
+    let improved = true, guard = 0;
+    while (improved && guard < 300){
+      improved = false; guard++;
+      const stops = routes[t.id];
+      const curEv = evaluateRoute(t, stops, matrix, {strict:true});
+      const curFinish = curEv ? curEv.finish : Infinity;
+      let done = false;
+      for (let i=0; i<stops.length && !done; i++){
+        for (let j=i+1; j<stops.length && !done; j++){
+          const trial = stops.slice();
+          [trial[i], trial[j]] = [trial[j], trial[i]];
+          const ev = evaluateRoute(t, trial, matrix, {strict:true});
+          if (ev && ev.finish < curFinish){
+            routes[t.id] = trial;
+            improved = true;
+            done = true;
+          }
+        }
+      }
+    }
+  }
+
+  return { routes, unassigned: pending.map(c => c.id) };
+}
+
+/* ══════════════════════════════════════════════════════
+   스케줄 생성 화면
+   ══════════════════════════════════════════════════════ */
+function buildScheduleTab(){
+  if (!S.includeTechIds) S.includeTechIds = new Set(Object.keys(S.technicians));
+  if (!S.includeClientIds) S.includeClientIds = new Set(Object.values(S.clients).filter(c=>c.active!==false).map(c=>c.id));
+
+  const techs = Object.values(S.technicians).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  const clients = Object.values(S.clients).filter(c=>c.lat!=null).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  const noCoordCount = Object.values(S.clients).filter(c=>c.lat==null).length;
+
+  return `
+  <div class="card">
+    <h2>1. 날짜 및 대상 선택</h2>
+    <label class="field" style="max-width:220px"><b>배정 날짜</b>
+      <input type="date" value="${S.scheduleDate}" onchange="S.scheduleDate=this.value">
+    </label>
+    <div class="row2">
+      <div>
+        <b style="font-size:12.5px">오늘 근무하는 기사</b>
+        <div class="checklist" style="margin-top:6px">
+          ${techs.length ? techs.map(t=>`
+            <label><input type="checkbox" ${S.includeTechIds.has(t.id)?'checked':''} onchange="toggleSet('includeTechIds','${t.id}',this.checked)"> ${escapeHtml(t.name)} <span class="muted">(${t.workStart}~${t.workEnd})</span></label>
+          `).join('') : '<div class="muted">등록된 기사가 없습니다. 기사 관리 탭에서 먼저 추가해주세요.</div>'}
+        </div>
+      </div>
+      <div>
+        <b style="font-size:12.5px">배정 대상 업체 (${S.includeClientIds.size}곳 선택됨)</b>
+        <div class="top-actions" style="margin:6px 0">
+          <button class="btn sm" onclick="selectAllClients(true)">전체선택</button>
+          <button class="btn sm" onclick="selectAllClients(false)">전체해제</button>
+        </div>
+        <div class="checklist">
+          ${clients.length ? clients.map(c=>`
+            <label><input type="checkbox" ${S.includeClientIds.has(c.id)?'checked':''} onchange="toggleSet('includeClientIds','${c.id}',this.checked)"> ${escapeHtml(c.name)} <span class="muted">(${c.availStart}~${c.availEnd})</span></label>
+          `).join('') : '<div class="muted">좌표가 확인된 업체가 없습니다.</div>'}
+        </div>
+        ${noCoordCount ? `<div class="hint">⚠️ ${noCoordCount}곳은 주소 좌표가 없어 대상에서 빠집니다. 업체 관리에서 주소를 다시 저장해주세요.</div>` : ''}
+      </div>
+    </div>
+    <div class="top-actions" style="margin-top:14px">
+      <button class="btn primary" onclick="runAutoAssign()" ${S.genRunning?'disabled':''}>${S.genRunning?'배정 계산 중...':'자동배정 실행'}</button>
+    </div>
+    ${S.genProgress ? `
+      <div class="progress-wrap"><div class="progress-bar" style="width:${Math.round(S.genProgress.done/Math.max(1,S.genProgress.total)*100)}%"></div></div>
+      <div class="muted">이동시간 계산 중... ${S.genProgress.done}/${S.genProgress.total}</div>
+    ` : ''}
+  </div>
+  ${S.scheduleOrder ? buildScheduleResult() : ''}
+  `;
+}
+function toggleSet(key, id, checked){
+  if (checked) S[key].add(id); else S[key].delete(id);
+  render();
+}
+function selectAllClients(v){
+  const clients = Object.values(S.clients).filter(c=>c.lat!=null);
+  S.includeClientIds = new Set(v ? clients.map(c=>c.id) : []);
+  render();
+}
+
+async function runAutoAssign(){
+  const techs = Object.values(S.technicians).filter(t=>S.includeTechIds.has(t.id) && t.lat!=null);
+  const clients = Object.values(S.clients).filter(c=>S.includeClientIds.has(c.id) && c.lat!=null);
+  if (!techs.length){ alert('오늘 근무하는 기사를 1명 이상 선택해주세요. (주소 좌표가 확인된 기사만 선택 가능합니다)'); return; }
+  if (!clients.length){ alert('배정할 업체를 1곳 이상 선택해주세요.'); return; }
+
+  S.genRunning = true; S.genProgress = { done:0, total:0 }; S.scheduleOrder = null; S.scheduleUnassigned = null; render();
+  try{
+    const techPoints = techs.map(t=>({ key:'T_'+t.id, lat:t.lat, lng:t.lng }));
+    const clientPoints = clients.map(c=>({ key:'C_'+c.id, lat:c.lat, lng:c.lng }));
+    const matrix = await buildMatrix(techPoints, clientPoints);
+
+    const techInput = techs.map(t=>({ id:t.id, key:'T_'+t.id, name:t.name, lat:t.lat, lng:t.lng, workStartMin:timeToMin(t.workStart), workEndMin:timeToMin(t.workEnd) }));
+    const clientInput = clients.map(c=>({ id:c.id, key:'C_'+c.id, name:c.name, lat:c.lat, lng:c.lng,
+      availStartMin: timeToMin(c.availStart) ?? 0, availEndMin: timeToMin(c.availEnd) ?? 1440,
+      duration: getDurationForPyeong(c.pyeong||0) }));
+
+    const result = generateSchedule({ technicians:techInput, clients:clientInput, matrix });
+
+    S.scheduleTechList = techInput;
+    S.scheduleClientMap = Object.fromEntries(clientInput.map(c=>[c.id,c]));
+    S.scheduleMatrix = matrix;
+    S.scheduleOrder = {};
+    techInput.forEach(t=> S.scheduleOrder[t.id] = (result.routes[t.id]||[]).map(s=>s.id));
+    S.scheduleUnassigned = result.unassigned;
+  } catch(e){
+    alert('자동배정 중 오류가 발생했습니다: ' + e.message);
+  }
+  S.genRunning = false; S.genProgress = null; render();
+}
+
+function getTechTimeline(techId){
+  const t = (S.scheduleTechList||[]).find(x=>x.id===techId);
+  if (!t) return [];
+  const stops = (S.scheduleOrder[techId]||[]).map(cid=>S.scheduleClientMap[cid]).filter(Boolean);
+  const ev = evaluateRoute(t, stops, S.scheduleMatrix, {strict:false});
+  return ev ? ev.timeline : [];
+}
+
+function buildScheduleResult(){
+  const techs = S.scheduleTechList || [];
+  const clientMap = S.scheduleClientMap || {};
+  const unassigned = S.scheduleUnassigned || [];
+
+  return `
+  <div class="card">
+    <h2>2. 배정 결과 (검토 후 저장하세요)</h2>
+    ${S.genEstimateCount>0 ? `<div class="hint" style="margin-bottom:10px">⚠️ 이동시간 ${S.genEstimateCount}개 구간은 카카오 길찾기 API가 아직 승인되지 않아 직선거리 기반 추정치가 사용되었습니다. 실제 이동시간과 다를 수 있습니다.</div>` : ''}
+    <div class="top-actions" style="margin-bottom:14px">
+      <button class="btn primary" onclick="saveSchedule()">이 날짜로 저장</button>
+      <button class="btn" onclick="exportScheduleExcel()">엑셀로 내보내기</button>
+    </div>
+    ${techs.map(t => buildTechColumn(t)).join('')}
+    ${unassigned.length ? `
+      <div class="tech-col">
+        <h3>⚠️ 미배정 업체 (${unassigned.length}곳)</h3>
+        <p class="hint" style="margin-bottom:8px">시간 안에 어느 기사도 방문할 수 없어 자동배정되지 못했습니다. 다른 기사에게 수동으로 추가하거나, 소독가능시간을 조정해주세요.</p>
+        ${unassigned.map(cid => `
+          <div class="stop-card">
+            <div class="stop-info"><div class="name">${escapeHtml(clientMap[cid]?.name||cid)}</div>
+              <div class="time">소독가능 ${minToTime(clientMap[cid]?.availStartMin)}~${minToTime(clientMap[cid]?.availEndMin)}</div></div>
+            <div class="stop-actions">
+              <select onchange="assignUnassigned('${cid}', this.value); this.value=''">
+                <option value="">기사에게 추가...</option>
+                ${techs.map(t=>`<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('')}
+              </select>
+            </div>
+          </div>`).join('')}
+      </div>` : ''}
+    <div id="map"></div>
+  </div>`;
+}
+
+function buildTechColumn(t){
+  const timeline = getTechTimeline(t.id);
+  return `
+  <div class="tech-col">
+    <h3>${escapeHtml(t.name)} <span class="muted">(${minToTime(t.workStartMin)}~${minToTime(t.workEndMin)}) · ${timeline.length}곳</span></h3>
+    ${timeline.length ? timeline.map((s,i)=>`
+      <div class="stop-card">
+        <div class="stop-order">${i+1}</div>
+        <div class="stop-info">
+          <div class="name">${escapeHtml(s.name)} ${s.violated?'<span class="badge warn">시간확인필요</span>':''}</div>
+          <div class="time">도착 ${minToTime(s.arrive)} · 소독 ${minToTime(s.visitStart)}~${minToTime(s.depart)} · 이동 ${s.travelMin}분</div>
+        </div>
+        <div class="stop-actions">
+          <button class="icon-btn" onclick="moveStop('${t.id}',${i},-1)" ${i===0?'disabled':''} title="위로">▲</button>
+          <button class="icon-btn" onclick="moveStop('${t.id}',${i},1)" ${i===timeline.length-1?'disabled':''} title="아래로">▼</button>
+          <button class="icon-btn" onclick="removeStop('${t.id}',${i})" title="미배정으로 빼기">✕</button>
+        </div>
+      </div>`).join('') : '<div class="muted">배정된 업체가 없습니다.</div>'}
+  </div>`;
+}
+
+function moveStop(techId, idx, dir){
+  const arr = S.scheduleOrder[techId];
+  const newIdx = idx + dir;
+  if (newIdx<0 || newIdx>=arr.length) return;
+  [arr[idx], arr[newIdx]] = [arr[newIdx], arr[idx]];
+  render();
+}
+function removeStop(techId, idx){
+  const arr = S.scheduleOrder[techId];
+  const removed = arr.splice(idx,1)[0];
+  S.scheduleUnassigned.push(removed);
+  render();
+}
+function assignUnassigned(cid, techId){
+  if (!techId) return;
+  S.scheduleUnassigned = S.scheduleUnassigned.filter(id=>id!==cid);
+  S.scheduleOrder[techId] = S.scheduleOrder[techId] || [];
+  S.scheduleOrder[techId].push(cid);
+  render();
+}
+
+async function saveSchedule(){
+  const data = { generatedAt: Date.now(), routes:{}, unassigned: S.scheduleUnassigned || [] };
+  (S.scheduleTechList||[]).forEach(t=>{
+    data.routes[t.id] = getTechTimeline(t.id).map((s,i)=>({ order:i+1, clientId:s.clientId, name:s.name, arrive:s.arrive, visitStart:s.visitStart, depart:s.depart, travelMin:s.travelMin }));
+  });
+  await window._fbSet(window._fbRef(window._fbDb, 'schedules/'+S.scheduleDate), data);
+  alert('저장되었습니다.');
+}
+
+function exportScheduleExcel(){
+  const rows = [];
+  (S.scheduleTechList||[]).forEach(t=>{
+    getTechTimeline(t.id).forEach((s,i)=>{
+      rows.push({ 기사:t.name, 순서:i+1, 업체명:s.name, 도착:minToTime(s.arrive), 소독시작:minToTime(s.visitStart), 소독종료:minToTime(s.depart), 이동시간분:s.travelMin });
+    });
+  });
+  (S.scheduleUnassigned||[]).forEach(cid=>{
+    rows.push({ 기사:'미배정', 순서:'', 업체명:S.scheduleClientMap[cid]?.name||cid, 도착:'', 소독시작:'', 소독종료:'', 이동시간분:'' });
+  });
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, S.scheduleDate);
+  XLSX.writeFile(wb, `방역스케줄_${S.scheduleDate}.xlsx`);
+}
+
+async function renderMapIfPossible(){
+  const el = document.getElementById('map');
+  if (!el || !S.scheduleTechList) return;
+  await window._kakaoReadyPromise;
+  if (!window.kakao || !kakao.maps){ el.innerHTML='<div class="muted" style="padding:16px">지도를 불러올 수 없습니다.</div>'; return; }
+  const map = new kakao.maps.Map(el, { center: new kakao.maps.LatLng(37.5665,126.9780), level: 9 });
+  const bounds = new kakao.maps.LatLngBounds();
+  let any = false;
+  (S.scheduleTechList||[]).forEach((t, ti) => {
+    const color = MAP_COLORS[ti % MAP_COLORS.length];
+    const cids = S.scheduleOrder[t.id] || [];
+    const path = [];
+    if (t.lat!=null){
+      const p = new kakao.maps.LatLng(t.lat,t.lng);
+      path.push(p); bounds.extend(p); any = true;
+      new kakao.maps.Marker({ map, position:p, title:t.name+' 출발' });
+    }
+    cids.forEach((cid, i) => {
+      const c = S.scheduleClientMap[cid];
+      if (!c || c.lat==null) return;
+      const p = new kakao.maps.LatLng(c.lat, c.lng);
+      path.push(p); bounds.extend(p); any = true;
+      new kakao.maps.CustomOverlay({
+        map, position: p,
+        content: `<div style="background:${color};color:#fff;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.3)">${i+1}</div>`
+      });
+    });
+    if (path.length>1){
+      new kakao.maps.Polyline({ map, path, strokeWeight:3, strokeColor:color, strokeOpacity:0.8 });
+    }
+  });
+  if (any) map.setBounds(bounds);
+}
+
+/* ══════════════════════════════════════════════════════
+   초기화
+   ══════════════════════════════════════════════════════ */
+let listenersAttached = false;
+function attachListeners(){
+  if (listenersAttached) return;
+  listenersAttached = true;
+  window._fbOnValue(window._fbRef(window._fbDb,'technicians'), snap=>{
+    S.technicians = snap.val() || {};
+    render();
+  });
+  window._fbOnValue(window._fbRef(window._fbDb,'clients'), snap=>{
+    S.clients = snap.val() || {};
+    render();
+  });
+  window._fbOnValue(window._fbRef(window._fbDb,'durationRules'), snap=>{
+    const v = snap.val();
+    S.durationRules = Array.isArray(v) ? v.map(r=>({id:r.id||uid(), maxPyeong:r.maxPyeong||0, minutes:r.minutes||0})) : [];
+    render();
+  });
+}
+function initApp(){
+  window._fbOnAuth(user => {
+    S.authChecked = true;
+    S.authed = !!user;
+    render();
+    if (user) attachListeners();
+  });
+}
+if (window._fbAuth) initApp();
+else window.addEventListener('firebase-ready', initApp);
+</script>
+</body>
+</html>
