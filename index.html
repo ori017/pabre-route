@@ -341,6 +341,9 @@ function deleteTech(id){
    ══════════════════════════════════════════════════════ */
 function buildClientsTab(){
   const list = Object.values(S.clients).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  if (!S.selectedClientIds) S.selectedClientIds = new Set();
+  const selCount = S.selectedClientIds.size;
+  const allChecked = list.length>0 && list.every(c=>S.selectedClientIds.has(c.id));
   return `
   <div class="card">
     <h2>업체 목록 (${list.length}곳)</h2>
@@ -353,11 +356,17 @@ function buildClientsTab(){
       <button class="btn" onclick="downloadTemplate()">엑셀 양식 받기</button>
       ${S.uploadBusy ? `<span class="muted">업로드 중... ${S.uploadLog.length}건 처리됨</span>` : ''}
     </div>
+    <div class="top-actions" style="margin-bottom:8px">
+      <button class="btn sm" onclick="selectAllClientsInList(true)">전체선택</button>
+      <button class="btn sm" onclick="selectAllClientsInList(false)">전체해제</button>
+      <button class="btn danger sm" onclick="bulkDeleteClients()" ${selCount===0?'disabled':''}>선택 삭제 (${selCount}건)</button>
+    </div>
     <table>
-      <thead><tr><th>상호명</th><th>주소</th><th>영업시간</th><th>소독가능시간</th><th>평수</th><th>사용</th><th style="width:80px"></th></tr></thead>
+      <thead><tr><th style="width:34px"><input type="checkbox" ${allChecked?'checked':''} onchange="selectAllClientsInList(this.checked)"></th><th>상호명</th><th>주소</th><th>영업시간</th><th>소독가능시간</th><th>평수</th><th>사용</th><th style="width:80px"></th></tr></thead>
       <tbody>
         ${list.length ? list.map(c=>`
           <tr>
+            <td><input type="checkbox" ${S.selectedClientIds.has(c.id)?'checked':''} onchange="toggleSet('selectedClientIds','${c.id}',this.checked)"></td>
             <td>${escapeHtml(c.name)}</td>
             <td>${escapeHtml(c.address||'')} ${c.lat!=null? '<span class="badge ok">좌표OK</span>':'<span class="badge warn">좌표없음</span>'}</td>
             <td>${escapeHtml(c.bizStart||'-')}~${escapeHtml(c.bizEnd||'-')}</td>
@@ -368,10 +377,26 @@ function buildClientsTab(){
               <button class="icon-btn" onclick="openClientModal('${c.id}')" title="수정">✏️</button>
               <button class="icon-btn" onclick="deleteClient('${c.id}')" title="삭제">🗑️</button>
             </td>
-          </tr>`).join('') : `<tr><td colspan="7" class="muted">등록된 업체가 없습니다.</td></tr>`}
+          </tr>`).join('') : `<tr><td colspan="8" class="muted">등록된 업체가 없습니다.</td></tr>`}
       </tbody>
     </table>
   </div>`;
+}
+function selectAllClientsInList(v){
+  const list = Object.values(S.clients);
+  S.selectedClientIds = new Set(v ? list.map(c=>c.id) : []);
+  render();
+}
+async function bulkDeleteClients(){
+  const ids = Array.from(S.selectedClientIds||[]);
+  if (!ids.length) return;
+  if (!confirm(`선택한 업체 ${ids.length}곳을 정말 삭제할까요? 이 작업은 되돌릴 수 없습니다.`)) return;
+  const updates = {};
+  ids.forEach(id => { updates['clients/'+id] = null; });
+  await window._fbUpdate(window._fbRef(window._fbDb), updates);
+  S.selectedClientIds = new Set();
+  ids.forEach(id => { if (S.includeClientIds) S.includeClientIds.delete(id); });
+  render();
 }
 
 function openClientModal(id){
