@@ -361,7 +361,7 @@ function buildClientsTab(){
             <td>${escapeHtml(c.name)}</td>
             <td>${escapeHtml(c.address||'')} ${c.lat!=null? '<span class="badge ok">좌표OK</span>':'<span class="badge warn">좌표없음</span>'}</td>
             <td>${escapeHtml(c.bizStart||'-')}~${escapeHtml(c.bizEnd||'-')}</td>
-            <td>${escapeHtml(c.availStart||'-')}~${escapeHtml(c.availEnd||'-')}</td>
+            <td>${escapeHtml(c.availStart||'-')}~${escapeHtml(c.availEnd||'-')}${c.availStart2?' , '+escapeHtml(c.availStart2)+'~'+escapeHtml(c.availEnd2):''}</td>
             <td>${c.pyeong ?? '-'}</td>
             <td>${c.active===false ? '<span class="badge off">중지</span>' : '<span class="badge ok">사용</span>'}</td>
             <td>
@@ -375,7 +375,7 @@ function buildClientsTab(){
 }
 
 function openClientModal(id){
-  const c = id ? S.clients[id] : { name:'', address:'', bizStart:'09:00', bizEnd:'18:00', availStart:'09:00', availEnd:'18:00', pyeong:0, memo:'', active:true };
+  const c = id ? S.clients[id] : { name:'', address:'', bizStart:'09:00', bizEnd:'18:00', availStart:'09:00', availEnd:'18:00', availStart2:'', availEnd2:'', pyeong:0, memo:'', active:true };
   showModal(`
   <div class="modal-backdrop" onclick="if(event.target===this) closeModal()">
     <div class="modal-box">
@@ -387,9 +387,15 @@ function openClientModal(id){
         <label class="field"><b>영업 시작</b><input type="time" id="mCBizStart" value="${c.bizStart||'09:00'}"></label>
         <label class="field"><b>영업 종료</b><input type="time" id="mCBizEnd" value="${c.bizEnd||'18:00'}"></label>
       </div>
+      <label class="field"><b>소독가능시간 1</b></label>
       <div class="row2">
-        <label class="field"><b>소독가능 시작</b><input type="time" id="mCAvailStart" value="${c.availStart||'09:00'}"></label>
-        <label class="field"><b>소독가능 종료</b><input type="time" id="mCAvailEnd" value="${c.availEnd||'18:00'}"></label>
+        <label class="field"><b>시작</b><input type="time" id="mCAvailStart" value="${c.availStart||'09:00'}"></label>
+        <label class="field"><b>종료</b><input type="time" id="mCAvailEnd" value="${c.availEnd||'18:00'}"></label>
+      </div>
+      <label class="field"><b>소독가능시간 2 (선택 — 오전/오후처럼 시간이 나뉘어 있을 때만 입력)</b></label>
+      <div class="row2">
+        <label class="field"><b>시작</b><input type="time" id="mCAvailStart2" value="${c.availStart2||''}"></label>
+        <label class="field"><b>종료</b><input type="time" id="mCAvailEnd2" value="${c.availEnd2||''}"></label>
       </div>
       <label class="field"><b>평수</b><input type="number" min="0" id="mCPyeong" value="${c.pyeong ?? 0}"></label>
       <label class="field"><b>메모</b><textarea id="mCMemo">${escapeHtml(c.memo||'')}</textarea></label>
@@ -409,6 +415,8 @@ async function saveClient(id){
   const bizEnd = document.getElementById('mCBizEnd').value;
   const availStart = document.getElementById('mCAvailStart').value;
   const availEnd = document.getElementById('mCAvailEnd').value;
+  const availStart2 = document.getElementById('mCAvailStart2').value;
+  const availEnd2 = document.getElementById('mCAvailEnd2').value;
   const pyeong = Number(document.getElementById('mCPyeong').value)||0;
   const memo = document.getElementById('mCMemo').value.trim();
   const active = document.getElementById('mCActive').checked;
@@ -423,6 +431,7 @@ async function saveClient(id){
   }
   const cid = id || uid();
   const data = { id:cid, name, address, lat:geo.lat, lng:geo.lng, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active };
+  if (availStart2 && availEnd2){ data.availStart2 = availStart2; data.availEnd2 = availEnd2; }
   await window._fbSet(window._fbRef(window._fbDb, 'clients/'+cid), data);
   closeModal();
 }
@@ -433,7 +442,7 @@ function deleteClient(id){
 
 function downloadTemplate(){
   const ws = XLSX.utils.json_to_sheet([
-    {상호명:'예시식당', 주소:'서울시 강남구 테헤란로 1', 영업시작:'09:00', 영업종료:'22:00', 소독가능시작:'14:00', 소독가능종료:'17:00', 평수:30, 메모:''}
+    {상호명:'예시식당', 주소:'서울시 강남구 테헤란로 1', 영업시작:'09:00', 영업종료:'22:00', 소독가능시작:'14:00', 소독가능종료:'17:00', 소독가능시작2:'', 소독가능종료2:'', 평수:30, 메모:''}
   ]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '업체목록');
@@ -470,6 +479,8 @@ async function handleClientExcel(evt){
       const bizEnd = normExcelTime(row['영업종료']);
       const availStart = normExcelTime(row['소독가능시작']);
       const availEnd = normExcelTime(row['소독가능종료']);
+      const availStart2 = normExcelTime(row['소독가능시작2']);
+      const availEnd2 = normExcelTime(row['소독가능종료2']);
       const pyeong = Number(String(row['평수']||'0').replace(/[^0-9.]/g,'')) || 0;
       const memo = String(row['메모']||'').trim();
 
@@ -484,6 +495,7 @@ async function handleClientExcel(evt){
       const data = { id:cid, name, address, bizStart, bizEnd, availStart, availEnd, pyeong, memo, active:true };
       if (lat!=null) data.lat = lat;
       if (lng!=null) data.lng = lng;
+      if (availStart2 && availEnd2){ data.availStart2 = availStart2; data.availEnd2 = availEnd2; }
       await window._fbSet(window._fbRef(window._fbDb, 'clients/'+cid), data);
       S.uploadLog.push(name);
       render();
@@ -527,6 +539,16 @@ async function saveRules(){
   const rules = (S.durationRules||[]).slice().sort((a,b)=>a.maxPyeong-b.maxPyeong);
   await window._fbSet(window._fbRef(window._fbDb,'durationRules'), rules);
   alert('저장되었습니다.');
+}
+function buildClientWindows(c){
+  const w = [];
+  const s1 = timeToMin(c.availStart), e1 = timeToMin(c.availEnd);
+  if (s1!=null && e1!=null && e1>s1) w.push({start:s1, end:e1});
+  const s2 = timeToMin(c.availStart2), e2 = timeToMin(c.availEnd2);
+  if (s2!=null && e2!=null && e2>s2) w.push({start:s2, end:e2});
+  w.sort((a,b)=>a.start-b.start);
+  if (!w.length) w.push({start:0, end:1440});
+  return w;
 }
 function getDurationForPyeong(pyeong){
   const rules = (S.durationRules||[]).slice().sort((a,b)=>a.maxPyeong-b.maxPyeong);
@@ -636,6 +658,18 @@ function getMatrixMin(matrix, aKey, bKey){
   return null;
 }
 
+// 업체는 소독가능시간을 1~2개 구간(windows)으로 가질 수 있다. 도착시각 기준으로
+// 앞선 구간부터 순서대로 맞는지 확인해 가장 이른 구간에 배치한다 (둘 다 안 맞으면 실패).
+function fitClientWindow(arrive, duration, windows){
+  for (const w of windows){
+    const visitStart = Math.max(arrive, w.start);
+    if (visitStart + duration <= w.end) return { visitStart, depart: visitStart+duration, fits:true };
+  }
+  const w0 = windows[0] || { start:0, end:1440 };
+  const visitStart = Math.max(arrive, w0.start);
+  return { visitStart, depart: visitStart+duration, fits:false };
+}
+
 // strict=true: 시간창/근무시간을 위반하면 null 반환(자동배정 탐색용)
 // strict=false: 위반해도 계산은 하되 violated 플래그로 표시(수동조정 결과 표시용)
 function evaluateRoute(tech, stops, matrix, opts){
@@ -647,9 +681,9 @@ function evaluateRoute(tech, stops, matrix, opts){
     const travel = getMatrixMin(matrix, prevKey, c.key);
     if (travel==null && strict) return null;
     const arrive = prevDepart + (travel??0);
-    const visitStart = Math.max(arrive, c.availStartMin);
-    const depart = visitStart + c.duration;
-    const violated = (visitStart + c.duration > c.availEndMin) || (travel==null);
+    const fit = fitClientWindow(arrive, c.duration, c.windows || [{start:c.availStartMin, end:c.availEndMin}]);
+    const visitStart = fit.visitStart, depart = fit.depart;
+    const violated = !fit.fits || (travel==null);
     if (violated){
       if (strict) return null;
       hasViolation = true;
@@ -754,7 +788,7 @@ function buildScheduleTab(){
         </div>
         <div class="checklist">
           ${clients.length ? clients.map(c=>`
-            <label><input type="checkbox" ${S.includeClientIds.has(c.id)?'checked':''} onchange="toggleSet('includeClientIds','${c.id}',this.checked)"> ${escapeHtml(c.name)} <span class="muted">(${c.availStart}~${c.availEnd})</span></label>
+            <label><input type="checkbox" ${S.includeClientIds.has(c.id)?'checked':''} onchange="toggleSet('includeClientIds','${c.id}',this.checked)"> ${escapeHtml(c.name)} <span class="muted">(${c.availStart}~${c.availEnd}${c.availStart2?' , '+c.availStart2+'~'+c.availEnd2:''})</span></label>
           `).join('') : '<div class="muted">좌표가 확인된 업체가 없습니다.</div>'}
         </div>
         ${noCoordCount ? `<div class="hint">⚠️ ${noCoordCount}곳은 주소 좌표가 없어 대상에서 빠집니다. 업체 관리에서 주소를 다시 저장해주세요.</div>` : ''}
@@ -794,9 +828,12 @@ async function runAutoAssign(){
     const matrix = await buildMatrix(techPoints, clientPoints);
 
     const techInput = techs.map(t=>({ id:t.id, key:'T_'+t.id, name:t.name, lat:t.lat, lng:t.lng, workStartMin:timeToMin(t.workStart), workEndMin:timeToMin(t.workEnd) }));
-    const clientInput = clients.map(c=>({ id:c.id, key:'C_'+c.id, name:c.name, lat:c.lat, lng:c.lng,
-      availStartMin: timeToMin(c.availStart) ?? 0, availEndMin: timeToMin(c.availEnd) ?? 1440,
-      duration: getDurationForPyeong(c.pyeong||0) }));
+    const clientInput = clients.map(c=>{
+      const windows = buildClientWindows(c);
+      return { id:c.id, key:'C_'+c.id, name:c.name, lat:c.lat, lng:c.lng,
+        windows, availStartMin: windows[0].start, availEndMin: windows[0].end,
+        duration: getDurationForPyeong(c.pyeong||0) };
+    });
 
     const result = generateSchedule({ technicians:techInput, clients:clientInput, matrix });
 
